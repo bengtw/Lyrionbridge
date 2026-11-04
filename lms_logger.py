@@ -37,8 +37,10 @@ LMS_CLI_PORT = int(os.getenv("LMS_CLI_PORT", "9090"))
 # eller en 34-spårs DJ-lista är längre, och svansen föll tyst till 'manual' (3× vikt).
 # Audio-features (energy/valence …) är modellens UPPSKATTNINGAR på dess egen skala.
 # Byt inte modell mitt i historiken: DJ-pipen (feature_filter, energiprofil, sekvensering)
-# jämför värdena. Vid byte: sätt variabeln OCH kör --backfill över alla spår.
-_FEATURES_MODEL = os.getenv("LMS_FEATURES_MODEL", "gemini-2.5-flash")
+# jämför värdena. Vid byte: mät mot track_features_cache; skiljer skalan, sätt variabeln OCH
+# kör --backfill över alla spår. 2.5 → 3.5 Flash Lite (4 nov 2026): samma skala, 240 spår,
+# skift +0,006, MAE 0,077 (2.5 mot sig själv 0,077–0,088) — ingen backfill behövdes.
+_FEATURES_MODEL = os.getenv("LMS_FEATURES_MODEL", "gemini-3.5-flash-lite")
 _PENDING_WINDOW = int(os.getenv("LMS_PENDING_ORIGIN_WINDOW", str(5 * 3600)))
 
 
