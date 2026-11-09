@@ -33,7 +33,8 @@ class TransportTest(unittest.TestCase):
         fake = FakeLMS(modes)
         q = f"?room={room}" if room else ""
         with mock.patch.object(lb, "lms_json_rpc", fake), \
-             mock.patch.object(lb, "get_all_players", lambda: PLAYERS):
+             mock.patch.object(lb, "get_all_players", lambda: PLAYERS), \
+             mock.patch.object(lb, "_resume_guard", lambda mac: None):
             body = lb.app.test_client().get(path + q).get_json()
         return fake.sent, body
 

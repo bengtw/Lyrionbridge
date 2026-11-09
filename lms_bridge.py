@@ -1674,11 +1674,49 @@ def _player_mode(mac) -> str | None:
         return None
 
 
+# Play efter paus (9 nov 2026). Lyrion stänger Spotify-strömmen strax efter en paus ("Stopping
+# remote stream upon full buffer when paused") och startar vid play en ny Spotty-ström från
+# pauspositionen. Ibland kommer den aldrig igång: speakerbox stod och buffrade 39 s efter play,
+# Lyrion sade 'play', och vakthunden hoppade till NÄSTA låt efter 30 s. En sökning till samma
+# position startar en ny ström som brukar komma igång direkt (samma kväll: igång på 1 s).
+_RESUME_CHECK_S  = 6.0   # så länge får strömmen på sig innan vakten söker om
+_RESUME_ATTEMPTS = 2     # sedan tar vakthunden över som vanligt
+
+def _resume_guard(mac):
+    """Efter play från paus: kommer tiden inte framåt, sök till samma ställe i samma låt."""
+    if mac == C5_MAC:
+        return   # C5 har en egen startkontroll
+    def _guard():
+        def _status():
+            res = lms_json_rpc(mac, ["status", "-", 1, "tags:"])
+            r = (res or {}).get("result", {})
+            return r.get("mode"), _num(r.get("time"))
+        time.sleep(1.0)
+        mode, start = _status()              # positionen när play gavs
+        for attempt in range(1, _RESUME_ATTEMPTS + 2):
+            time.sleep(_RESUME_CHECK_S)
+            mode, elapsed = _status()
+            if mode != "play":
+                return                       # pausad igen eller stoppad: användarens val
+            if elapsed - start >= 1.0:
+                return                       # tiden går: strömmen kom igång
+            if attempt > _RESUME_ATTEMPTS:
+                return                       # vakthunden tar över
+            logging.info(f"[resume] {mac} står still vid {start:.0f} s efter play — "
+                         f"söker om till samma ställe (försök {attempt}/{_RESUME_ATTEMPTS})")
+            lms_json_rpc(mac, ["time", round(start, 1)])
+            _last_active_ts[mac] = time.time()   # vakthunden: färsk frist för den nya strömmen
+    threading.Thread(target=_guard, daemon=True).start()
+
+
 def transport(mac, action) -> str | None:
     """Kör en transporthandling enligt reglerna ovan. Returnerar läget efteråt-ish
     ('play'/'pause'/'stop') eller None om inget gjordes."""
     if action == "toggle":
+        was_paused = _player_mode(mac) == "pause"
         lms_json_rpc(mac, ["pause"])
+        if was_paused:
+            _resume_guard(mac)
         return "toggle"
     if action == "stop":
         lms_json_rpc(mac, ["stop"])
@@ -1693,6 +1731,8 @@ def transport(mac, action) -> str | None:
         if mode == "play":
             return None                      # spelar redan: en växling hade pausat
         lms_json_rpc(mac, ["pause", "0"] if mode == "pause" else ["play"])
+        if mode == "pause":
+            _resume_guard(mac)
         return "play"
     raise ValueError(f"okänd transporthandling: {action}")
 
