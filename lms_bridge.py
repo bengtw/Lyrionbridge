@@ -78,10 +78,8 @@ C5_GUARD_GIVEUP_S = 45.0      # Lyrion svarar inte alls så här länge → slut
 C5_DESYNC_S       = 20.0      # LMS spelar men C5 STOPPED så här länge → logga (skuggläge)
 PLAYLIST_DIR = os.getenv("LMS_PLAYLIST_DIR", "/var/lib/squeezeboxserver/playlists")
 DEBUG              = os.getenv("BRIDGE_DEBUG", "").lower() == "true"
-LASTFM_API_KEY     = os.getenv("LAST_FM_API_KEY") or os.getenv("LASTFM_API_KEY", "9ed2b1dfa5c3f0ece0a30ec8e69b4742")
-LASTFM_API_SECRET  = os.getenv("LAST_FM_API_SECRET") or os.getenv("LASTFM_API_SECRET", "")
-LASTFM_SESSION_KEY = os.getenv("LASTFM_SESSION_KEY", "")
-LASTFM_USERNAME    = os.getenv("LASTFM_USERNAME", "LadoCasseta")
+# Last.fm togs bort 2 dec 2026: API:et kräver Pro sedan 1 dec (fel 33). Liknande artister och
+# genretaggar hämtar Edgar själv (music_rec/fetchers/artist_info.py: Deezer, MusicBrainz).
 
 # Spotify Web API — user-token för recently_played-ingest (mobil-lyssning).
 # client_id/secret delas med edgars spotify_api.py (SPOTIPY_*). refresh_token
@@ -1261,96 +1259,6 @@ def _watchdog_loop():
         except Exception as e:
             logging.warning(f"[watchdog] fel: {e}")
         time.sleep(_WATCHDOG_POLL)
-
-
-# --- LAST.FM LÄSNING ---
-
-_lastfm_taste_cache      = None
-_lastfm_taste_cache_time = 0
-_LASTFM_TASTE_TTL        = 900  # 15 minuter
-
-_lastfm_fail_counts: dict[str, int] = {}
-
-def _lastfm_sig(params: dict) -> str:
-    s = "".join(f"{k}{v}" for k, v in sorted(params.items()) if k != "format")
-    return __import__("hashlib").md5((s + LASTFM_API_SECRET).encode()).hexdigest()
-
-def _lastfm_post(method: str, **params) -> dict | None:
-    """Autentiserat POST-anrop mot Last.fm API (kräver session key)."""
-    if not (LASTFM_API_KEY and LASTFM_API_SECRET and LASTFM_SESSION_KEY):
-        return None
-    p = {"method": method, "api_key": LASTFM_API_KEY, "sk": LASTFM_SESSION_KEY, **params}
-    p["api_sig"] = _lastfm_sig(p)
-    p["format"]  = "json"
-    try:
-        r = _session.post("https://ws.audioscrobbler.com/2.0/", data=p, timeout=5)
-        r.raise_for_status()
-        data = r.json()
-        if "error" in data:
-            logging.warning("[LastFM] %s fel %s: %s", method, data['error'], data.get('message', ''))
-            return None
-        return data
-    except Exception as e:
-        logging.warning("[LastFM] %s misslyckades: %s", method, e)
-        return None
-
-def _lastfm_get(method, **params):
-    """Läs-anrop mot Last.fm API (ingen signatur krävs)."""
-    if not LASTFM_API_KEY:
-        return None
-    try:
-        r = _session.get("https://ws.audioscrobbler.com/2.0/", params={
-            "method":  method,
-            "api_key": LASTFM_API_KEY,
-            "format":  "json",
-            **params,
-        }, timeout=5)
-        r.raise_for_status()
-        data = r.json()
-        if "error" in data:
-            _lastfm_fail_counts[method] = _lastfm_fail_counts.get(method, 0) + 1
-            logging.warning("[LastFM] %s API-fel %s: %s (totalt %dx)", method, data['error'], data.get('message', ''), _lastfm_fail_counts[method])
-            return None
-        return data
-    except Exception as e:
-        _lastfm_fail_counts[method] = _lastfm_fail_counts.get(method, 0) + 1
-        logging.warning("[LastFM] %s misslyckades: %s (totalt %dx)", method, e, _lastfm_fail_counts[method])
-        return None
-
-def _get_lastfm_taste_profile():
-    """Returnerar en dict med top_artists och recent_tracks från Last.fm, med cache."""
-    global _lastfm_taste_cache, _lastfm_taste_cache_time
-    if _lastfm_taste_cache and _cache_valid(_lastfm_taste_cache_time, _LASTFM_TASTE_TTL):
-        return _lastfm_taste_cache
-
-    if not (LASTFM_API_KEY and LASTFM_USERNAME):
-        return None
-
-    top_resp    = _lastfm_get("user.getTopArtists", user=LASTFM_USERNAME, period="1month", limit=10)
-    recent_resp = _lastfm_get("user.getRecentTracks", user=LASTFM_USERNAME, limit=10)
-
-    def _as_list(val):
-        if isinstance(val, list):
-            return val
-        if isinstance(val, dict):
-            return [val]
-        return []
-
-    top_artists = []
-    if top_resp and "topartists" in top_resp:
-        top_artists = [a["name"] for a in _as_list(top_resp["topartists"].get("artist"))]
-
-    recent_tracks = []
-    if recent_resp and "recenttracks" in recent_resp:
-        for t in _as_list(recent_resp["recenttracks"].get("track")):
-            if not t.get("@attr", {}).get("nowplaying"):
-                recent_tracks.append(f"{t['name']} – {t['artist']['#text']}")
-        recent_tracks = list(dict.fromkeys(recent_tracks))[:8]
-
-    profile = {"top_artists": top_artists, "recent_tracks": recent_tracks}
-    _lastfm_taste_cache      = profile
-    _lastfm_taste_cache_time = time.time()
-    return profile
 
 
 # --- ROT + ENSTAKA FIL ---
@@ -2560,95 +2468,6 @@ def library_by_genre():
     return jsonify({"genre_id": genre_id, "tracks": tracks})
 
 
-@app.route('/lastfm_artist_tags')
-def lastfm_artist_tags():
-    """Toptaggar för en artist via Last.fm artist.getTopTags."""
-    artist = request.args.get('artist', '').strip()
-    if not artist:
-        return jsonify({"error": "artist saknas"}), 400
-    limit = min(int(request.args.get('limit', '5')), 10)
-    cached = _search_cache_get(artist, "lastfm_artist_tags", limit)
-    if cached is not None:
-        return jsonify({"artist": artist, "tags": cached, "cached": True})
-    resp = _lastfm_get("artist.getTopTags", artist=artist, autocorrect=1)
-    if not resp or "toptags" not in resp:
-        return jsonify({"artist": artist, "tags": []})
-    tags = [
-        {"tag": t.get("name", "").lower(), "count": int(t.get("count", 0))}
-        for t in resp["toptags"].get("tag", [])[:limit]
-        if t.get("name") and int(t.get("count", 0)) > 5
-    ]
-    _search_cache_set(artist, "lastfm_artist_tags", limit, tags)
-    return jsonify({"artist": artist, "tags": tags})
-
-
-
-@app.route('/lastfm_similar')
-def lastfm_similar():
-    """Liknande artister för en specifik artist via Last.fm."""
-    artist = request.args.get('artist', '').strip()
-    if not artist:
-        return jsonify({"error": "artist saknas"}), 400
-    try:
-        limit = min(int(request.args.get('limit', '10')), 30)
-    except ValueError:
-        limit = 10
-    resp = _lastfm_get("artist.getSimilar", artist=artist, limit=limit)
-    if not resp or "similarartists" not in resp:
-        return jsonify({"artist": artist, "similar": []})
-    similar = [
-        {"name": a.get("name", ""), "match": round(float(a.get("match", 0)) * 100)}
-        for a in resp["similarartists"].get("artist", [])
-    ]
-    return jsonify({"artist": artist, "similar": similar})
-
-@app.route('/lastfm_recommendations')
-def lastfm_recommendations():
-    """Liknande artister baserat på användarens top-artister den senaste månaden."""
-    taste = _get_lastfm_taste_profile()
-    if not taste or not taste["top_artists"]:
-        logging.info("[LastFM] lastfm_recommendations: ingen smakprofil tillgänglig — returnerar tom data")
-        return jsonify({"based_on": [], "similar": []}), 200
-
-    try:
-        limit = min(int(request.args.get('limit', '5')), 20)
-    except ValueError:
-        limit = 5
-
-    seen      = {a.lower() for a in taste["top_artists"]}
-    similar   = []
-
-    for artist in taste["top_artists"][:5]:
-        resp = _lastfm_get("artist.getSimilar", artist=artist, limit=10)
-        if not resp or "similarartists" not in resp:
-            continue
-        for a in resp["similarartists"].get("artist", []):
-            name = a.get("name", "")
-            if name.lower() not in seen:
-                seen.add(name.lower())
-                similar.append({
-                    "name":     name,
-                    "based_on": artist,
-                    "match":    round(float(a.get("match", 0)) * 100),
-                })
-            if len(similar) >= limit * 3:
-                break
-
-    similar.sort(key=lambda x: x["match"], reverse=True)
-    return jsonify({
-        "based_on":   taste["top_artists"][:5],
-        "similar":    similar[:limit],
-    })
-
-@app.route('/lastfm_profile')
-def lastfm_profile():
-    """Returnerar användarens Last.fm-smakprofil (top-artister + senast spelade)."""
-    taste = _get_lastfm_taste_profile()
-    if not taste:
-        return jsonify({"error": "LASTFM_API_KEY eller LASTFM_USERNAME saknas"}), 503
-    return jsonify(taste)
-
-
 @app.route('/list_playlists_local')
 def list_playlists_local():
     """Listar .m3u-filer från NAS-mappen direkt (fungerar även under rescan)."""
@@ -2656,69 +2475,6 @@ def list_playlists_local():
             glob.glob(os.path.join(PLAYLIST_DIR, "*.m3u8"))
     names = [os.path.splitext(os.path.basename(f))[0] for f in sorted(files)]
     return jsonify(names)
-
-
-@app.route('/spotify_recommendations')
-def spotify_recommendations():
-    """Artistrekommendationer baserat på seed-artister och/eller genrer.
-
-    Query-parametrar:
-        artist  = seed-artist (kan upprepas, max 5 används)
-        genre   = seed-genre/tagg (kan upprepas, max 3 används)
-        limit   = antal rekommenderade artister att returnera (default 20)
-
-    Strategi:
-        - För varje seed-artist: hämta Last.fm similar artists
-        - För varje seed-genre: hämta Last.fm tag top artists
-        - Kombinera, deduplicera mot seeds, returnera rankad lista
-    """
-    seed_artists = request.args.getlist('artist')[:5]
-    seed_genres  = request.args.getlist('genre')[:3]
-    try:
-        limit = min(int(request.args.get('limit', '20')), 50)
-    except ValueError:
-        limit = 20
-
-    if not seed_artists and not seed_genres:
-        return jsonify({"error": "Minst en artist eller genre krävs"}), 400
-
-    seen    = {a.lower() for a in seed_artists}
-    results = []
-
-    for artist in seed_artists:
-        resp = _lastfm_get("artist.getSimilar", artist=artist, limit=10)
-        if not resp or "similarartists" not in resp:
-            continue
-        for a in resp["similarartists"].get("artist", []):
-            name = a.get("name", "").strip()
-            if not name or name.lower() in seen:
-                continue
-            seen.add(name.lower())
-            results.append({
-                "artist": name,
-                "match":  round(float(a.get("match", 0)) * 100),
-                "source": "lastfm_similar",
-                "seed":   artist,
-            })
-
-    for genre in seed_genres:
-        resp = _lastfm_get("tag.getTopArtists", tag=genre, limit=15)
-        if not resp or "topartists" not in resp:
-            continue
-        for a in resp["topartists"].get("artist", []):
-            name = a.get("name", "").strip()
-            if not name or name.lower() in seen:
-                continue
-            seen.add(name.lower())
-            results.append({
-                "artist": name,
-                "match":  0,
-                "source": "lastfm_tag",
-                "seed":   genre,
-            })
-
-    results.sort(key=lambda x: x["match"], reverse=True)
-    return jsonify({"recommendations": results[:limit]})
 
 
 # ---------------------------------------------------------------------------
@@ -3240,7 +2996,7 @@ def _first_playing_mac():
 
 @app.route('/like_track')
 def like_track():
-    """Gillar nuvarande låt: lovar på Last.fm + flaggar loved=1 i plays-tabellen."""
+    """Gillar nuvarande låt: flaggar loved=1 i plays-tabellen (Last.fm love togs bort 2 dec 2026)."""
     room = request.args.get("room")
 
     # Hämta spelande spelare om inget rum angavs
@@ -3262,18 +3018,6 @@ def like_track():
     if not artist or not title:
         return jsonify({"error": "Ingen låt spelar"}), 404
 
-    # Last.fm love
-    lfm_ok = False
-    if LASTFM_SESSION_KEY:
-        result = _lastfm_post("track.love", artist=artist, track=title)
-        lfm_ok = result is not None
-        if lfm_ok:
-            logging.info("[LastFM] ♥ loved: %s – %s", artist, title)
-        else:
-            logging.warning("[LastFM] love misslyckades: %s – %s", artist, title)
-    else:
-        logging.warning("[LastFM] Ingen session key — hoppar över Last.fm love")
-
     # Flagga loved=1 i plays-tabellen
     db_path = PLAY_DB
     db_ok = False
@@ -3289,7 +3033,7 @@ def like_track():
     except Exception as e:
         print(f"[Like] DB-fel: {e}")
 
-    return jsonify({"artist": artist, "title": title, "lastfm": lfm_ok, "db": db_ok})
+    return jsonify({"artist": artist, "title": title, "db": db_ok})
 
 
 @app.route('/mark_current_choice', methods=['POST'])
@@ -3327,7 +3071,7 @@ def mark_current_choice():
 
 @app.route('/love_track', methods=['POST'])
 def love_track():
-    """Gillar ett spår som INTE spelas just nu: Last.fm love + loved=1 i plays.
+    """Gillar ett spår som INTE spelas just nu: loved=1 i plays.
     Body: {artist, title} eller {artist, titles: [...]}. Utan titel gillas
     artistens senast spelade spår. Samma effekt som /like_track, men riktad mot
     historiken — används av history-vyns 'antecknad artist → gillad'."""
@@ -3356,15 +3100,6 @@ def love_track():
     if not titles:
         return jsonify({"error": f"Hittade inga spel för {artist}"}), 404
 
-    # Last.fm love per titel (tyst hoppad om sessionsnyckel saknas)
-    lastfm = []
-    for t in titles:
-        ok = False
-        if LASTFM_SESSION_KEY:
-            ok = _lastfm_post("track.love", artist=artist, track=t) is not None
-            logging.info("[LastFM] %s love: %s – %s", "♥" if ok else "✗", artist, t)
-        lastfm.append({"title": t, "ok": ok})
-
     # loved=1 på matchande rader (samma villkor som /like_track)
     loved_rows = 0
     try:
@@ -3380,7 +3115,7 @@ def love_track():
 
     logging.info("[Love] %s: %d rader loved=1 (%d titlar)", artist, loved_rows, len(titles))
     return jsonify({"ok": True, "artist": artist, "titles": titles,
-                    "loved_rows": loved_rows, "lastfm": lastfm})
+                    "loved_rows": loved_rows})
 
 
 

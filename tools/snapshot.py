@@ -64,11 +64,6 @@ READS = [
     ("artistens spelningar", "/artist_plays", {"artist": "Sade"}, "shape"),
     ("historikdata", "/play_history_data", {}, "shape"),
     ("lösta uri:er", "/resolved_uris", {}, "shape"),
-    ("lastfm profil", "/lastfm_profile", {}, "shape"),
-    ("lastfm liknande", "/lastfm_similar", {"artist": "Sade"}, "shape"),
-    ("lastfm taggar", "/lastfm_artist_tags", {"artist": "Sade"}, "shape"),
-    ("lastfm rekommendationer", "/lastfm_recommendations", {}, "shape"),
-    ("spotify rekommendationer", "/spotify_recommendations", {"artist": "Sade"}, "shape"),
     # Spotty — en i taget
     ("spotify sök", "/spotify_search", {"q": "Kraftwerk Autobahn", "type": "track"}, "shape"),
     ("spotify toppspår", "/spotify_artist_top", {"q": "Kraftwerk"}, "shape"),
